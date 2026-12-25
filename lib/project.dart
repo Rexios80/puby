@@ -54,6 +54,9 @@ class Project {
   /// If this project is configured with FVM
   final bool fvm;
 
+  /// The directory containing the `.fvmrc` file for this project, if any
+  final String? fvmRoot;
+
   /// The type of project this is
   final ProjectType type;
 
@@ -79,6 +82,7 @@ class Project {
     this.exclude = false,
     required this.dependencies,
     required this.fvm,
+    this.fvmRoot,
     required this.type,
     this.parentType,
     required this.workspaceInScope,
@@ -95,6 +99,7 @@ class Project {
       exclude: exclude ?? this.exclude,
       dependencies: dependencies,
       fvm: fvm ?? this.fvm,
+      fvmRoot: fvmRoot,
       type: type,
       parentType: parentType,
       workspaceInScope: workspaceInScope,

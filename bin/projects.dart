@@ -2,7 +2,6 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:pub_semver/pub_semver.dart';
-import 'package:pubspec_parse/pubspec_parse.dart';
 import 'package:puby/command.dart';
 import 'package:puby/config.dart';
 import 'package:puby/engine.dart';
@@ -13,140 +12,303 @@ import 'package:yaml/yaml.dart';
 
 import 'commands.dart';
 
-List<Project> findProjects({Directory? directory}) {
-  directory ??= Directory.current;
-  final pubspecEntities = directory
-      .listSync(recursive: true, followLinks: false)
-      .whereType<File>()
-      .where((e) => e.path.endsWith('pubspec.yaml'));
+const _prunedDirNames = {
+  'node_modules',
+  'Pods',
+  'DerivedData',
+  'xcuserdata',
+  'ephemeral',
+};
 
-  final fvmPaths = directory
-      .listSync(recursive: true, followLinks: false)
-      .whereType<File>()
-      .where((e) => e.path.endsWith('.fvmrc'))
-      .map((e) => e.parent.path)
-      .toSet();
+class _DiscoveredProject {
+  final String absolutePath;
+  final String path;
+  final Engine engine;
+  final Set<String> pubspecDependencies;
+  final ProjectType type;
+  final String? fvmRoot;
+  final bool hasPubyYaml;
+  final bool hasLockFile;
 
-  // Absolute project path to intermediate
-  final projectIntermediates = <String, ProjectIntermediate>{};
-  for (final pubspecEntity in pubspecEntities) {
-    final absolutePath = pubspecEntity.parent.path;
-    final path = p.relative(absolutePath);
+  const _DiscoveredProject({
+    required this.absolutePath,
+    required this.path,
+    required this.engine,
+    required this.pubspecDependencies,
+    required this.type,
+    required this.fvmRoot,
+    required this.hasPubyYaml,
+    required this.hasLockFile,
+  });
+}
 
-    final Pubspec pubspec;
-    final YamlMap pubspecYaml;
-    try {
-      final pubspecContent = pubspecEntity.readAsStringSync();
-      pubspec = Pubspec.parse(pubspecContent);
-      pubspecYaml = loadYaml(pubspecContent) as YamlMap;
-    } catch (e) {
-      print(red.wrap('Error parsing pubspec: $path'));
+bool _shouldSkipDirectory(String name, {required bool parentHasPubspec}) {
+  if (name.startsWith('.')) return true;
+  if (parentHasPubspec && (name == 'build' || name == 'lib')) return true;
+  if (_prunedDirNames.contains(name)) return true;
+  if (name.endsWith('.xcodeproj') ||
+      name.endsWith('.xcworkspace') ||
+      name.endsWith('.framework') ||
+      name.endsWith('.xcframework') ||
+      name.endsWith('.app')) {
+    return true;
+  }
+  return false;
+}
+
+Set<String>? _parseLockFilePackagesFast(String content) {
+  final packages = <String>{};
+  var inPackages = false;
+  var foundPackages = false;
+
+  for (final rawLine in LineSplitter.split(content)) {
+    if (!inPackages) {
+      if (rawLine.startsWith('packages:')) {
+        if (rawLine.substring('packages:'.length).trim().isNotEmpty) {
+          return null;
+        }
+        inPackages = true;
+        foundPackages = true;
+      }
       continue;
     }
 
-    final ProjectType type;
-    if (pubspecYaml.containsKey('workspace')) {
-      type = ProjectType.workspace;
-    } else if (pubspecYaml['resolution'] == 'workspace') {
-      type = ProjectType.workspaceMember;
-    } else {
-      type = ProjectType.standalone;
+    if (rawLine.isEmpty) continue;
+    final first = rawLine.codeUnitAt(0);
+    if (first == 0x23 /* # */) continue;
+
+    // A new top-level key ends the `packages:` section.
+    if (first != 0x20 /* space */) {
+      break;
     }
 
-    projectIntermediates[absolutePath] = ProjectIntermediate(
-      absolutePath: absolutePath,
-      path: path,
-      pubspec: pubspec,
-      type: type,
-    );
+    if (rawLine.length > 2 &&
+        rawLine.codeUnitAt(1) == 0x20 &&
+        rawLine.codeUnitAt(2) != 0x20) {
+      if (rawLine.codeUnitAt(2) == 0x23 /* # */) continue;
+      final colonIndex = rawLine.indexOf(':', 2);
+      if (colonIndex == -1) return null;
+      var name = rawLine.substring(2, colonIndex).trim();
+      if (name.length >= 2 &&
+          ((name.startsWith('"') && name.endsWith('"')) ||
+              (name.startsWith("'") && name.endsWith("'")))) {
+        name = name.substring(1, name.length - 1);
+      }
+      packages.add(name);
+    } else if (rawLine.length <= 2 || rawLine.codeUnitAt(1) != 0x20) {
+      // Unexpected 1-space indentation; fall back to full YAML parsing.
+      return null;
+    }
+  }
+
+  return foundPackages ? packages : null;
+}
+
+List<Project> findProjects({Directory? directory}) {
+  directory ??= Directory.current;
+  final currentDir = p.current;
+
+  // Absolute project path to discovered metadata
+  final discovered = <String, _DiscoveredProject>{};
+
+  void walk(Directory dir, {required String? fvmRoot}) {
+    final List<FileSystemEntity> entities;
+    try {
+      entities = dir.listSync(followLinks: false);
+    } on FileSystemException {
+      return;
+    }
+
+    File? pubspecFile;
+    var currentFvmRoot = fvmRoot;
+    var hasPubyYaml = false;
+    var hasLockFile = false;
+    final subdirs = <Directory>[];
+
+    for (final entity in entities) {
+      if (entity is File) {
+        final name = p.basename(entity.path);
+        if (name == 'pubspec.yaml') {
+          pubspecFile = entity;
+        } else if (name == '.fvmrc') {
+          currentFvmRoot = dir.path;
+        } else if (name == 'puby.yaml') {
+          hasPubyYaml = true;
+        } else if (name == 'pubspec.lock') {
+          hasLockFile = true;
+        }
+      } else if (entity is Directory) {
+        subdirs.add(entity);
+      }
+    }
+
+    final hasPubspec = pubspecFile != null;
+    if (hasPubspec) {
+      final absolutePath = dir.path;
+      final path = p.relative(absolutePath, from: currentDir);
+
+      try {
+        final pubspecContent = pubspecFile.readAsStringSync();
+        final pubspecYaml = loadYaml(pubspecContent);
+        if (pubspecYaml is! YamlMap || pubspecYaml['name'] is! String) {
+          throw const FormatException('Invalid pubspec');
+        }
+
+        final dependenciesMap = pubspecYaml['dependencies'] as YamlMap?;
+        final devDependenciesMap = pubspecYaml['dev_dependencies'] as YamlMap?;
+        final engine = (dependenciesMap?.containsKey('flutter') ?? false)
+            ? Engine.flutter
+            : Engine.dart;
+        final pubspecDependencies = <String>{
+          if (dependenciesMap != null) ...dependenciesMap.keys.cast<String>(),
+          if (devDependenciesMap != null)
+            ...devDependenciesMap.keys.cast<String>(),
+        };
+
+        final ProjectType type;
+        if (pubspecYaml.containsKey('workspace')) {
+          type = ProjectType.workspace;
+        } else if (pubspecYaml['resolution'] == 'workspace') {
+          type = ProjectType.workspaceMember;
+        } else {
+          type = ProjectType.standalone;
+        }
+
+        discovered[absolutePath] = _DiscoveredProject(
+          absolutePath: absolutePath,
+          path: path,
+          engine: engine,
+          pubspecDependencies: pubspecDependencies,
+          type: type,
+          fvmRoot: currentFvmRoot,
+          hasPubyYaml: hasPubyYaml,
+          hasLockFile: hasLockFile,
+        );
+      } catch (e) {
+        print(red.wrap('Error parsing pubspec: $path'));
+      }
+    }
+
+    for (final subdir in subdirs) {
+      final name = p.basename(subdir.path);
+      if (_shouldSkipDirectory(name, parentHasPubspec: hasPubspec)) continue;
+      walk(subdir, fvmRoot: currentFvmRoot);
+    }
+  }
+
+  walk(directory, fvmRoot: null);
+
+  final lockFileCache = <String, Set<String>>{};
+  Set<String> dependenciesFromLockFile(File file) {
+    final key = p.normalize(file.path);
+    return lockFileCache.putIfAbsent(key, () {
+      final lockFileContent = file.readAsStringSync();
+      final fast = _parseLockFilePackagesFast(lockFileContent);
+      if (fast != null) return fast;
+      final packagesMap = loadYaml(lockFileContent)['packages'] as YamlMap?;
+      return packagesMap?.keys.cast<String>().toSet() ?? {};
+    });
   }
 
   final projects = <Project>[];
-  for (final ProjectIntermediate(
-        :absolutePath,
-        :path,
-        :pubspec,
-        :type,
-      ) in projectIntermediates.values) {
-    final config = PubyConfig.fromProjectPath(path);
+  for (final item in discovered.values) {
+    final absolutePath = item.absolutePath;
+    final path = item.path;
+    final type = item.type;
 
-    final Engine engine;
-    if (pubspec.dependencies['flutter'] != null) {
-      engine = Engine.flutter;
-    } else {
-      engine = Engine.dart;
-    }
+    final config = item.hasPubyYaml
+        ? PubyConfig.fromProjectPath(absolutePath)
+        : PubyConfig.empty();
 
     final splitPath = path.split(Platform.pathSeparator);
     final example = splitPath.last == 'example';
     final hidden = splitPath.any((e) => e.length > 1 && e.startsWith('.'));
 
     final Set<String> dependencies;
-
-    final projectLockFile = File(p.join(absolutePath, 'pubspec.lock'));
-    final workspaceRefParent = p.join(absolutePath, '.dart_tool', 'pub');
-    final workspaceRefFile =
-        File(p.join(workspaceRefParent, 'workspace_ref.json'));
-    final pubspecDependencies = {
-      ...pubspec.dependencies.keys,
-      ...pubspec.devDependencies.keys,
-    };
-
-    Set<String> dependenciesFromLockFile(File file) {
-      final lockFileContent = file.readAsStringSync();
-      final packagesMap = loadYaml(lockFileContent)['packages'] as YamlMap;
-      return packagesMap.keys.cast<String>().toSet();
-    }
-
     final bool workspaceInScope;
-    if (projectLockFile.existsSync()) {
-      dependencies = dependenciesFromLockFile(projectLockFile);
+    if (item.hasLockFile) {
+      dependencies =
+          dependenciesFromLockFile(File(p.join(absolutePath, 'pubspec.lock')));
       workspaceInScope = false;
-    } else if (workspaceRefFile.existsSync()) {
-      final workspaceRefContent = workspaceRefFile.readAsStringSync();
-      final json = jsonDecode(workspaceRefContent) as Map<String, dynamic>;
-      final workspaceRoot = json['workspaceRoot'] as String;
-      final absoluteWorkspaceRoot =
-          p.normalize(p.join(workspaceRefParent, workspaceRoot));
-      final workspaceLockFile =
-          File(p.join(absoluteWorkspaceRoot, 'pubspec.lock'));
-      if (workspaceLockFile.existsSync()) {
-        dependencies = dependenciesFromLockFile(workspaceLockFile);
+    } else if (type == ProjectType.workspaceMember) {
+      final workspaceRefParent = p.join(absolutePath, '.dart_tool', 'pub');
+      final workspaceRefFile =
+          File(p.join(workspaceRefParent, 'workspace_ref.json'));
+      if (workspaceRefFile.existsSync()) {
+        final workspaceRefContent = workspaceRefFile.readAsStringSync();
+        final json = jsonDecode(workspaceRefContent) as Map<String, dynamic>;
+        final workspaceRoot = json['workspaceRoot'] as String;
+        final absoluteWorkspaceRoot =
+            p.normalize(p.join(workspaceRefParent, workspaceRoot));
+        final workspaceLockFile =
+            File(p.join(absoluteWorkspaceRoot, 'pubspec.lock'));
+        if (workspaceLockFile.existsSync()) {
+          dependencies = dependenciesFromLockFile(workspaceLockFile);
+        } else {
+          dependencies = item.pubspecDependencies;
+        }
+        workspaceInScope = discovered.containsKey(absoluteWorkspaceRoot);
       } else {
-        dependencies = pubspecDependencies;
+        dependencies = item.pubspecDependencies;
+        workspaceInScope = false;
       }
-
-      workspaceInScope =
-          projectIntermediates.containsKey(absoluteWorkspaceRoot);
     } else {
-      dependencies = pubspecDependencies;
+      dependencies = item.pubspecDependencies;
       workspaceInScope = false;
     }
 
-    final fvm = fvmPaths.any(absolutePath.startsWith);
-    final splitAbsolutePath = p.split(absolutePath);
-    final absoluteParentPath =
-        p.joinAll(splitAbsolutePath.take(splitAbsolutePath.length - 1));
-    final parentIntermediate = projectIntermediates[absoluteParentPath];
-    final parentType = parentIntermediate?.type;
+    final absoluteParentPath = p.dirname(absolutePath);
+    final parentType = discovered[absoluteParentPath]?.type;
 
-    final project = Project(
-      engine: engine,
-      path: path,
-      config: config,
-      example: example,
-      hidden: hidden,
-      dependencies: dependencies,
-      fvm: fvm,
-      type: type,
-      parentType: parentType,
-      workspaceInScope: workspaceInScope,
+    projects.add(
+      Project(
+        engine: item.engine,
+        path: path,
+        config: config,
+        example: example,
+        hidden: hidden,
+        dependencies: dependencies,
+        fvm: item.fvmRoot != null,
+        fvmRoot: item.fvmRoot,
+        type: type,
+        parentType: parentType,
+        workspaceInScope: workspaceInScope,
+      ),
     );
-
-    projects.add(project);
   }
 
   return projects;
+}
+
+final _flutterVersionCache = <String, Future<Version?>>{};
+
+Version? _readFvmFlutterVersionFromDisk(String fvmRoot) {
+  final sdkDir = p.join(fvmRoot, '.fvm', 'flutter_sdk');
+
+  final versionJsonFile = File(
+    p.join(sdkDir, 'bin', 'cache', 'flutter.version.json'),
+  );
+  if (versionJsonFile.existsSync()) {
+    try {
+      final decoded = jsonDecode(versionJsonFile.readAsStringSync());
+      if (decoded is Map) {
+        final versionString =
+            decoded['flutterVersion'] ?? decoded['frameworkVersion'];
+        if (versionString is String) {
+          return Version.parse(versionString);
+        }
+      }
+    } catch (_) {}
+  }
+
+  final versionFile = File(p.join(sdkDir, 'version'));
+  if (versionFile.existsSync()) {
+    try {
+      return Version.parse(versionFile.readAsStringSync().trim());
+    } catch (_) {}
+  }
+
+  return null;
 }
 
 extension ProjectExtension on Project {
@@ -260,31 +422,52 @@ extension ProjectExtension on Project {
     );
   }
 
-  Future<Version?> getFlutterVersionOverride(Command command) async {
-    if (!fvm || command.noFvm) return null;
+  static final _fvmExecutableCache = <String, String?>{};
 
-    try {
-      // TODO: Do this a better way (https://github.com/leoafarias/fvm/issues/710)
-      final process = await Process.start(
-        'fvm',
-        ['flutter', '--version', '--machine'],
-        workingDirectory: path,
-      );
-      final stdout =
-          await process.stdout.map(Utf8Decoder().convert).map((line) {
-        if (Commands.shouldKill(this, command, line)) process.kill();
-        return line;
-      }).join('\n');
+  String? resolveFvmExecutable() {
+    if (!fvm || fvmRoot == null) return null;
+    final key = '$fvmRoot\x00${engine.name}';
+    return _fvmExecutableCache.putIfAbsent(key, () {
+      final binary = Platform.isWindows ? '${engine.name}.bat' : engine.name;
+      final candidate = p.join(fvmRoot!, '.fvm', 'flutter_sdk', 'bin', binary);
+      return File(candidate).existsSync() ? candidate : null;
+    });
+  }
 
-      final versionString =
-          RegExp(r'"frameworkVersion": "(.+?)"').firstMatch(stdout)?.group(1);
-      if (versionString == null) {
-        throw 'Version string is null';
+  Future<Version?> getFlutterVersionOverride(Command command) {
+    if (!fvm || command.noFvm) return Future.value(null);
+
+    final cacheKey = fvmRoot ?? path;
+    return _flutterVersionCache.putIfAbsent(cacheKey, () async {
+      if (fvmRoot != null) {
+        final diskVersion = _readFvmFlutterVersionFromDisk(fvmRoot!);
+        if (diskVersion != null) return diskVersion;
       }
-      return Version.parse(versionString);
-    } catch (e) {
-      print(red.wrap('Unable to determine FVM Flutter version: $path'));
-      return null;
-    }
+
+      try {
+        // TODO: Do this a better way (https://github.com/leoafarias/fvm/issues/710)
+        final process = await Process.start(
+          'fvm',
+          ['flutter', '--version', '--machine'],
+          workingDirectory: path,
+          runInShell: Platform.isWindows,
+        );
+        final stdout =
+            await process.stdout.map(const Utf8Decoder().convert).map((line) {
+          if (Commands.shouldKill(this, command, line)) process.kill();
+          return line;
+        }).join('\n');
+
+        final versionString =
+            RegExp(r'"frameworkVersion": "(.+?)"').firstMatch(stdout)?.group(1);
+        if (versionString == null) {
+          throw 'Version string is null';
+        }
+        return Version.parse(versionString);
+      } catch (e) {
+        print(red.wrap('Unable to determine FVM Flutter version: $path'));
+        return null;
+      }
+    });
   }
 }

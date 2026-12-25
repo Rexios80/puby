@@ -3,6 +3,7 @@ import 'dart:io';
 
 import 'package:flutter_tools_task_queue/flutter_tools_task_queue.dart';
 import 'package:io/io.dart';
+import 'package:pub_semver/pub_semver.dart';
 import 'package:pub_update_checker/pub_update_checker.dart';
 import 'package:puby/command.dart';
 import 'package:io/ansi.dart';
@@ -32,15 +33,6 @@ Options:
   --puby-verbose          Show verbose output''';
 
 void main(List<String> arguments) async {
-  final newVersion = await PubUpdateChecker.check();
-  if (newVersion != null) {
-    print(
-      yellow.wrap(
-        'There is an update available: $newVersion. Run `dart pub global activate puby` to update.',
-      ),
-    );
-  }
-
   final showHelp = arguments.isEmpty ||
       arguments.first == '-h' ||
       arguments.first == '--help';
@@ -49,6 +41,14 @@ void main(List<String> arguments) async {
     print(magenta.wrap(help));
     exit(ExitCode.success.code);
   }
+
+  Version? newVersion;
+  unawaited(
+    PubUpdateChecker.check().then(
+      (version) => newVersion = version,
+      onError: (_) {},
+    ),
+  );
 
   print('Finding projects...');
   final projects = findProjects();
@@ -61,10 +61,6 @@ void main(List<String> arguments) async {
   print(
     green.wrap('Found $numProjects ${pluralize('project', numProjects)}\n'),
   );
-
-  if (projects.any((e) => e.fvm)) {
-    fvmCheck();
-  }
 
   final firstArg = arguments.first;
   final convenienceCommand = Commands.convenience[firstArg];
@@ -81,6 +77,12 @@ void main(List<String> arguments) async {
     commands.add(ProjectCommand(['pub', ...arguments]));
   }
 
+  final needsFvm = projects.any((e) => e.fvm) &&
+      commands.any(
+        (c) => !c.noFvm && !(c is ProjectCommand && c.raw),
+      );
+  final fvmCheckFuture = needsFvm ? fvmCheck() : null;
+
   var exitCode = 0;
   for (final command in commands) {
     if (command is ProjectCommand) {
@@ -88,6 +90,18 @@ void main(List<String> arguments) async {
     } else if (command is GlobalCommand) {
       exitCode |= await command.run(projects: projects);
     }
+  }
+
+  if (fvmCheckFuture != null) {
+    await fvmCheckFuture;
+  }
+
+  if (newVersion != null) {
+    print(
+      yellow.wrap(
+        'There is an update available: $newVersion. Run `dart pub global activate puby` to update.',
+      ),
+    );
   }
 
   exit(exitCode);
@@ -99,11 +113,24 @@ Future<int> runInAllProjects(
 ) async {
   final stopwatch = Stopwatch()..start();
 
+  final activeProjects = <Project>[];
+  for (final project in projects) {
+    final resolved = project.resolveWithCommand(command);
+    if (!resolved.exclude) {
+      activeProjects.add(resolved);
+    }
+  }
+
   var exitCode = 0;
   final failures = <String>[];
+  final runParallel = command.parallel && activeProjects.length > 1;
 
   Future<void> run(Project project) async {
-    final processExitCode = await command.runInProject(project);
+    final processExitCode = await command.runInProject(
+      project,
+      preResolved: true,
+      buffered: runParallel && !command.silent,
+    );
 
     if (processExitCode != 0) {
       failures.add(project.path);
@@ -113,17 +140,21 @@ Future<int> runInAllProjects(
     exitCode |= processExitCode;
   }
 
-  if (command.parallel) {
-    print('Running "${command.args.join(' ')}" in parallel...');
+  if (runParallel) {
+    if (command.silent) {
+      print('Running "${command.args.join(' ')}" in parallel...');
+    }
 
     final queue = TaskQueue();
-    for (final project in projects) {
+    for (final project in activeProjects) {
       unawaited(queue.add(() => run(project)));
     }
     await queue.tasksComplete;
-    print('');
+    if (command.silent) {
+      print('');
+    }
   } else {
-    for (final project in projects) {
+    for (final project in activeProjects) {
       await run(project);
       print('');
     }
