@@ -271,9 +271,7 @@ List<Project> findProjects({Directory? directory}) {
 
 final _flutterVersionCache = <String, Future<Version?>>{};
 
-Version? _readFvmFlutterVersionFromDisk(String fvmRoot) {
-  final sdkDir = p.join(fvmRoot, '.fvm', 'flutter_sdk');
-
+Version? _readFlutterSdkVersion(String sdkDir) {
   final versionJsonFile = File(
     p.join(sdkDir, 'bin', 'cache', 'flutter.version.json'),
   );
@@ -296,6 +294,43 @@ Version? _readFvmFlutterVersionFromDisk(String fvmRoot) {
       return Version.parse(versionFile.readAsStringSync().trim());
     } catch (_) {}
   }
+
+  return null;
+}
+
+String? _fvmCacheDir() {
+  final envCache = Platform.environment['FVM_CACHE_PATH'];
+  if (envCache != null && envCache.isNotEmpty) return envCache;
+  final home =
+      Platform.environment['HOME'] ?? Platform.environment['USERPROFILE'];
+  if (home == null || home.isEmpty) return null;
+  return p.join(home, 'fvm');
+}
+
+Version? _readFvmFlutterVersionFromDisk(String fvmRoot) {
+  final localSdkVersion = _readFlutterSdkVersion(
+    p.join(fvmRoot, '.fvm', 'flutter_sdk'),
+  );
+  if (localSdkVersion != null) return localSdkVersion;
+
+  final fvmrcFile = File(p.join(fvmRoot, '.fvmrc'));
+  if (!fvmrcFile.existsSync()) return null;
+  try {
+    final decoded = jsonDecode(fvmrcFile.readAsStringSync());
+    if (decoded is! Map) return null;
+    final flutterSpec = decoded['flutter'];
+    if (flutterSpec is! String) return null;
+    final spec = flutterSpec.split('@').first.trim();
+    if (spec.isEmpty) return null;
+    try {
+      return Version.parse(spec);
+    } on FormatException {
+      final cacheDir = _fvmCacheDir();
+      if (cacheDir != null) {
+        return _readFlutterSdkVersion(p.join(cacheDir, 'versions', spec));
+      }
+    }
+  } catch (_) {}
 
   return null;
 }
