@@ -20,89 +20,63 @@ const _prunedDirNames = {
   'ephemeral',
 };
 
-class _DiscoveredProject {
-  final String absolutePath;
-  final String path;
-  final Engine engine;
-  final Set<String> pubspecDependencies;
-  final ProjectType type;
-  final String? fvmRoot;
-  final bool hasPubyYaml;
-  final bool hasLockFile;
-
-  const _DiscoveredProject({
-    required this.absolutePath,
-    required this.path,
-    required this.engine,
-    required this.pubspecDependencies,
-    required this.type,
-    required this.fvmRoot,
-    required this.hasPubyYaml,
-    required this.hasLockFile,
-  });
-}
+const _prunedDirSuffixes = [
+  '.xcodeproj',
+  '.xcworkspace',
+  '.framework',
+  '.xcframework',
+  '.app',
+];
 
 bool _shouldSkipDirectory(String name, {required bool parentHasPubspec}) {
   if (name.startsWith('.')) return true;
   if (parentHasPubspec && (name == 'build' || name == 'lib')) return true;
   if (_prunedDirNames.contains(name)) return true;
-  if (name.endsWith('.xcodeproj') ||
-      name.endsWith('.xcworkspace') ||
-      name.endsWith('.framework') ||
-      name.endsWith('.xcframework') ||
-      name.endsWith('.app')) {
-    return true;
-  }
-  return false;
+  return _prunedDirSuffixes.any(name.endsWith);
 }
 
 Set<String>? _parseLockFilePackagesFast(String content) {
   final packages = <String>{};
   var inPackages = false;
-  var foundPackages = false;
 
-  for (final rawLine in LineSplitter.split(content)) {
+  for (final line in LineSplitter.split(content)) {
     if (!inPackages) {
-      if (rawLine.startsWith('packages:')) {
-        if (rawLine.substring('packages:'.length).trim().isNotEmpty) {
-          return null;
-        }
+      if (line.startsWith('packages:')) {
+        if (line.substring(9).trim().isNotEmpty) return null;
         inPackages = true;
-        foundPackages = true;
       }
       continue;
     }
 
-    if (rawLine.isEmpty) continue;
-    final first = rawLine.codeUnitAt(0);
-    if (first == 0x23 /* # */) continue;
+    if (line.isEmpty || line.startsWith('#')) continue;
+    if (!line.startsWith(' ')) break;
+    if (!line.startsWith('  ')) return null;
+    if (line.length <= 2 || line.startsWith('   ') || line[2] == '#') continue;
 
-    // A new top-level key ends the `packages:` section.
-    if (first != 0x20 /* space */) {
-      break;
+    final colonIndex = line.indexOf(':', 2);
+    if (colonIndex == -1) return null;
+    var name = line.substring(2, colonIndex).trim();
+    if (name.length >= 2 &&
+        ((name.startsWith('"') && name.endsWith('"')) ||
+            (name.startsWith("'") && name.endsWith("'")))) {
+      name = name.substring(1, name.length - 1);
     }
-
-    if (rawLine.length > 2 &&
-        rawLine.codeUnitAt(1) == 0x20 &&
-        rawLine.codeUnitAt(2) != 0x20) {
-      if (rawLine.codeUnitAt(2) == 0x23 /* # */) continue;
-      final colonIndex = rawLine.indexOf(':', 2);
-      if (colonIndex == -1) return null;
-      var name = rawLine.substring(2, colonIndex).trim();
-      if (name.length >= 2 &&
-          ((name.startsWith('"') && name.endsWith('"')) ||
-              (name.startsWith("'") && name.endsWith("'")))) {
-        name = name.substring(1, name.length - 1);
-      }
-      packages.add(name);
-    } else if (rawLine.length <= 2 || rawLine.codeUnitAt(1) != 0x20) {
-      // Unexpected 1-space indentation; fall back to full YAML parsing.
-      return null;
-    }
+    packages.add(name);
   }
 
-  return foundPackages ? packages : null;
+  return inPackages ? packages : null;
 }
+
+typedef _DiscoveredProject = ({
+  String absolutePath,
+  String path,
+  Engine engine,
+  Set<String> pubspecDependencies,
+  ProjectType type,
+  String? fvmRoot,
+  bool hasPubyYaml,
+  bool hasLockFile,
+});
 
 List<Project> findProjects({Directory? directory}) {
   directory ??= Directory.current;
@@ -174,7 +148,7 @@ List<Project> findProjects({Directory? directory}) {
           type = ProjectType.standalone;
         }
 
-        discovered[absolutePath] = _DiscoveredProject(
+        discovered[absolutePath] = (
           absolutePath: absolutePath,
           path: path,
           engine: engine,

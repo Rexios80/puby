@@ -6,7 +6,6 @@ import 'package:path/path.dart' as p;
 import 'package:pub_semver/pub_semver.dart';
 import 'package:puby/command.dart';
 import 'package:io/ansi.dart';
-import 'package:puby/engine.dart';
 import 'package:puby/project.dart';
 import 'package:puby/pub.dart';
 import 'package:puby/time.dart';
@@ -146,16 +145,6 @@ Future<int> linkDependencies({
         // Resolution and downloads talk to pub.dev and dominate test time.
         if (isTestMode) {
           await resolved.getFlutterVersionOverride(command);
-          print('Resolved dependencies for ${resolved.path}');
-          return;
-        }
-
-        final isPureDart = !resolved.fvm && resolved.engine == Engine.dart;
-        if (canLinkInProcess &&
-            isPureDart &&
-            resolved.type != ProjectType.workspace &&
-            isUpToDateInCache(resolved.path, isFlutter: false)) {
-          linkedInProcessPaths.add(resolved.path);
           print('Resolved dependencies for ${resolved.path}');
           return;
         }

@@ -79,7 +79,10 @@ void main(List<String> arguments) async {
 
   final needsFvm = projects.any((e) => e.fvm) &&
       commands.any(
-        (c) => !c.noFvm && !(c is ProjectCommand && c.raw),
+        (c) =>
+            !c.noFvm &&
+            !(c is ProjectCommand && c.raw) &&
+            !Commands.isFastClean(c),
       );
   final fvmCheckFuture = needsFvm ? fvmCheck() : null;
 
@@ -128,7 +131,6 @@ Future<int> runInAllProjects(
   Future<void> run(Project project) async {
     final processExitCode = await command.runInProject(
       project,
-      preResolved: true,
       buffered: runParallel && !command.silent,
     );
 

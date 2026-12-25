@@ -27,11 +27,11 @@ abstract class Commands {
     (command, projects) =>
         linkDependencies(command: command, projects: projects),
   );
-  static final pubGetOffline = ProjectCommand(
-    ['pub', 'get', '--offline'],
-    parallel: true,
-    silent: true,
-  );
+
+  static bool isFastClean(Command command) =>
+      identical(command, clean) &&
+      command.args.length == 1 &&
+      command.args.first == 'clean';
 
   static final convenience = <String, List<Command>>{
     'gen': [
@@ -152,29 +152,22 @@ Future<void> _cleanProjectFast(String projectPath) async {
 extension ProjectCommandExtension on ProjectCommand {
   Future<int> runInProject(
     Project project, {
-    bool preResolved = false,
     bool buffered = false,
   }) async {
     final stopwatch = Stopwatch()..start();
 
-    final resolved = preResolved ? project : project.resolveWithCommand(this);
-    if (resolved.exclude) return 0;
+    if (project.exclude) return 0;
 
     final finalArgs = [
-      if (!raw) ...resolved.prefixArgs,
+      if (!raw) ...project.prefixArgs,
       ...args,
     ];
 
     final argString = finalArgs.join(' ');
-    final pathString =
-        resolved.path == '.' ? 'current directory' : resolved.path;
+    final pathString = project.path == '.' ? 'current directory' : project.path;
 
-    // Fast native path for default `puby clean` (no extra flutter clean flags).
-    if (!raw &&
-        identical(this, Commands.clean) &&
-        args.length == 1 &&
-        args.first == 'clean') {
-      await _cleanProjectFast(resolved.path);
+    if (!raw && Commands.isFastClean(this)) {
+      await _cleanProjectFast(project.path);
       stopwatch.stop();
       print(
         green.wrap(
@@ -186,19 +179,17 @@ extension ProjectCommandExtension on ProjectCommand {
 
     final stdoutBuffer = buffered ? StringBuffer() : null;
     final stderrBuffer = buffered ? StringBuffer() : null;
+    void writeOut(String text) =>
+        stdoutBuffer != null ? stdoutBuffer.write(text) : stdout.write(text);
+    void writeErr(String text) =>
+        stderrBuffer != null ? stderrBuffer.write(text) : stderr.write(text);
 
     if (!silent) {
       final header = green.wrap('Running "$argString" in $pathString...');
-      if (header != null) {
-        if (stdoutBuffer != null) {
-          stdoutBuffer.writeln(header);
-        } else {
-          print(header);
-        }
-      }
+      if (header != null) writeOut('$header\n');
     }
 
-    final directFvmExecutable = !raw ? resolved.resolveFvmExecutable() : null;
+    final directFvmExecutable = !raw ? project.resolveFvmExecutable() : null;
     final executable = directFvmExecutable ?? finalArgs.first;
     final processArgs =
         directFvmExecutable != null ? args : finalArgs.sublist(1);
@@ -206,7 +197,7 @@ extension ProjectCommandExtension on ProjectCommand {
     final process = await Process.start(
       executable,
       processArgs,
-      workingDirectory: resolved.path,
+      workingDirectory: project.path,
       runInShell: raw || Platform.isWindows,
     );
 
@@ -216,16 +207,10 @@ extension ProjectCommandExtension on ProjectCommand {
         .takeWhile((_) => !killed)
         .transform(utf8.decoder)
         .listen((line) {
-      if (!silent) {
-        if (stdoutBuffer != null) {
-          stdoutBuffer.write(line);
-        } else {
-          stdout.write(line);
-        }
-      }
+      if (!silent) writeOut(line);
       if (!raw &&
           Commands.shouldKill(
-            resolved,
+            project,
             this,
             line,
             log: stdoutBuffer?.write,
@@ -237,14 +222,7 @@ extension ProjectCommandExtension on ProjectCommand {
         .takeWhile((_) => !killed)
         .transform(utf8.decoder)
         .listen((line) {
-      if (!silent) {
-        final wrapped = red.wrap(line) ?? line;
-        if (stderrBuffer != null) {
-          stderrBuffer.write(wrapped);
-        } else {
-          stderr.write(wrapped);
-        }
-      }
+      if (!silent) writeErr(red.wrap(line) ?? line);
     }).asFuture();
 
     final exitCode = await process.exitCode;
@@ -259,13 +237,11 @@ extension ProjectCommandExtension on ProjectCommand {
 
     stopwatch.stop();
 
-    if (buffered) {
-      if (stdoutBuffer != null && stdoutBuffer.isNotEmpty) {
-        stdout.write(stdoutBuffer.toString());
-      }
-      if (stderrBuffer != null && stderrBuffer.isNotEmpty) {
-        stderr.write(stderrBuffer.toString());
-      }
+    if (stdoutBuffer != null && stdoutBuffer.isNotEmpty) {
+      stdout.write(stdoutBuffer.toString());
+    }
+    if (stderrBuffer != null && stderrBuffer.isNotEmpty) {
+      stderr.write(stderrBuffer.toString());
     }
 
     // Skip error handling if the command was successful or this is a raw command
@@ -281,9 +257,7 @@ extension ProjectCommandExtension on ProjectCommand {
       exit(exitCode);
     }
 
-    if (buffered) {
-      print('');
-    }
+    if (buffered) print('');
 
     return exitCode;
   }
