@@ -152,39 +152,39 @@ Future<int> linkDependencies({
         final flutterVersionOverride =
             await resolved.getFlutterVersionOverride(command);
 
-        final entry = Entrypoint(resolved.path, _pubCache);
-        final workspacePackages = entry.workspaceRoot.transitiveWorkspace;
-        final workspaceUsesFlutter = workspacePackages
-            .any((pkg) => pkg.dependencies.containsKey('flutter'));
-        final canLinkFlutterInProcess = !resolved.fvm &&
-            flutterSdk.isAvailable &&
-            !workspacePackages.any(
-              (pkg) =>
-                  _hasPlatformDirs(pkg.dir) ||
-                  _pubspecNeedsFlutterTooling(pkg.pubspec.fields),
-            );
-        final linkInProcess = canLinkInProcess &&
-            !resolved.fvm &&
-            (!workspaceUsesFlutter || canLinkFlutterInProcess);
-
-        if (linkInProcess &&
-            isUpToDateInCache(
-              resolved.path,
-              isFlutter: workspaceUsesFlutter,
-            )) {
-          linkedInProcessPaths.add(resolved.path);
-          print('Resolved dependencies for ${resolved.path}');
-          return;
-        }
-
-        LockFile existingLockFile;
         try {
-          existingLockFile = entry.lockFile;
-        } catch (_) {
-          existingLockFile = LockFile.empty();
-        }
+          final entry = Entrypoint(resolved.path, _pubCache);
+          final workspacePackages = entry.workspaceRoot.transitiveWorkspace;
+          final workspaceUsesFlutter = workspacePackages
+              .any((pkg) => pkg.dependencies.containsKey('flutter'));
+          final canLinkFlutterInProcess = !resolved.fvm &&
+              flutterSdk.isAvailable &&
+              !workspacePackages.any(
+                (pkg) =>
+                    _hasPlatformDirs(pkg.dir) ||
+                    _pubspecNeedsFlutterTooling(pkg.pubspec.fields),
+              );
+          final linkInProcess = canLinkInProcess &&
+              !resolved.fvm &&
+              (!workspaceUsesFlutter || canLinkFlutterInProcess);
 
-        try {
+          if (linkInProcess &&
+              isUpToDateInCache(
+                resolved.path,
+                isFlutter: workspaceUsesFlutter,
+              )) {
+            linkedInProcessPaths.add(resolved.path);
+            print('Resolved dependencies for ${resolved.path}');
+            return;
+          }
+
+          LockFile existingLockFile;
+          try {
+            existingLockFile = entry.lockFile;
+          } catch (_) {
+            existingLockFile = LockFile.empty();
+          }
+
           final result = await resolveVersions(
             SolveType.get,
             _pubCache,

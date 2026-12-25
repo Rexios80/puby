@@ -205,6 +205,7 @@ List<Project> findProjects({Directory? directory}) {
           dependenciesFromLockFile(File(p.join(absolutePath, 'pubspec.lock')));
       workspaceInScope = false;
     } else if (type == ProjectType.workspaceMember) {
+      String? absoluteWorkspaceRoot;
       final workspaceRefParent = p.join(absolutePath, '.dart_tool', 'pub');
       final workspaceRefFile =
           File(p.join(workspaceRefParent, 'workspace_ref.json'));
@@ -212,8 +213,22 @@ List<Project> findProjects({Directory? directory}) {
         final workspaceRefContent = workspaceRefFile.readAsStringSync();
         final json = jsonDecode(workspaceRefContent) as Map<String, dynamic>;
         final workspaceRoot = json['workspaceRoot'] as String;
-        final absoluteWorkspaceRoot =
+        absoluteWorkspaceRoot =
             p.normalize(p.join(workspaceRefParent, workspaceRoot));
+      } else {
+        // Infer workspace root from discovered ancestors when workspace_ref.json
+        // does not exist yet (e.g. fresh clone or after `puby clean`).
+        var parent = p.dirname(absolutePath);
+        while (parent != p.dirname(parent)) {
+          if (discovered[parent]?.type == ProjectType.workspace) {
+            absoluteWorkspaceRoot = parent;
+            break;
+          }
+          parent = p.dirname(parent);
+        }
+      }
+
+      if (absoluteWorkspaceRoot != null) {
         final workspaceLockFile =
             File(p.join(absoluteWorkspaceRoot, 'pubspec.lock'));
         if (workspaceLockFile.existsSync()) {
