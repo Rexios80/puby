@@ -10,6 +10,10 @@ case "${1:-}" in
   pub)
     handle_pub "$@"
     ;;
+  clean)
+    printf '%s' "$*" > .flutter_clean_invoked
+    exit 0
+    ;;
   test)
     echo "No tests were found." >&2
     exit 1

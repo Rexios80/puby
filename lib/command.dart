@@ -53,9 +53,10 @@ class ProjectCommand extends Command {
   ProjectCommand(
     super.args, {
     this.raw = false,
-    this.parallel = false,
+    this.parallel = true,
     this.engine,
-  }) : super(silent: parallel);
+    super.silent = false,
+  });
 }
 
 /// A command to run in the working directory

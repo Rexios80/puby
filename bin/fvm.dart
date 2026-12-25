@@ -5,9 +5,13 @@ import 'package:io/ansi.dart';
 
 final minFvmVersion = Version.parse('3.0.0');
 
-void fvmCheck() {
+Future<void> fvmCheck() async {
   try {
-    final fvmVersionResult = Process.runSync('fvm', ['--version']);
+    final fvmVersionResult = await Process.run(
+      'fvm',
+      ['--version'],
+      runInShell: Platform.isWindows,
+    );
     final fvmVersion = Version.parse(fvmVersionResult.stdout.toString().trim());
     if (fvmVersion < minFvmVersion) {
       print(

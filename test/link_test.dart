@@ -1,3 +1,4 @@
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:io/io.dart';
@@ -103,7 +104,7 @@ void main() {
     });
 
     test(
-      'resolves a hosted package',
+      'links a hosted Dart package in-process, reuses cache when warm, and relinks',
       () async {
         final result = await testCommand(
           ['link'],
@@ -127,11 +128,104 @@ void main() {
           result.stdout,
           isNot(contains('Failed to resolve dependencies')),
         );
+        // Pure Dart packages link in-process without spawning `pub get --offline`
+        expectLine(
+          result.stdout,
+          ['dart pub get --offline'],
+          matches: false,
+        );
+
+        final projectDir = path.join(result.testDirectory, 'dart_puby_test');
+        final lockFile = File(path.join(projectDir, 'pubspec.lock'));
+        final packageConfigFile =
+            File(path.join(projectDir, '.dart_tool', 'package_config.json'));
+        final packageGraphFile =
+            File(path.join(projectDir, '.dart_tool', 'package_graph.json'));
+
+        expect(lockFile.readAsStringSync(), contains('meta:'));
+        final packageConfig = jsonDecode(packageConfigFile.readAsStringSync())
+            as Map<String, dynamic>;
+        final packageNames = (packageConfig['packages'] as List<dynamic>)
+            .cast<Map<String, dynamic>>()
+            .map((e) => e['name'])
+            .toSet();
+        expect(packageNames, containsAll(['dart_puby_test', 'meta']));
+        expect(packageGraphFile.existsSync(), isTrue);
+
+        // Warm re-link takes the up-to-date fast path
+        final warm = await testCommand(
+          ['link'],
+          existingDirectory: result.testDirectory,
+          fakeCommands: false,
+        );
+        expect(warm.exitCode, ExitCode.success.code);
+        expectLine(
+            warm.stdout, ['dart_puby_test', 'Resolved dependencies for']);
+        expectLine(warm.stdout, ['dart pub get --offline'], matches: false);
+
+        // Relink cleans .dart_tool and regenerates package config
+        final relink = await testCommand(
+          ['relink'],
+          existingDirectory: result.testDirectory,
+          fakeCommands: false,
+        );
+        expect(relink.exitCode, ExitCode.success.code);
+        expect(packageConfigFile.existsSync(), isTrue);
+        expect(lockFile.readAsStringSync(), contains('meta:'));
+      },
+      timeout: const Timeout(Duration(seconds: 60)),
+    );
+
+    test(
+      'links a Dart workspace in-process and cleans stray member files',
+      () async {
+        final result = await testCommand(
+          ['link'],
+          entities: {
+            'pubspec.yaml': workspacePubspec,
+            ...dartProject(
+              includeExample: false,
+              workspace: true,
+              dependencies: {'meta: ^1.0.0'},
+              extraFiles: {
+                'pubspec.lock': lockFile(const {'stale_dep'}),
+                '.dart_tool/package_config.json': '{}',
+              },
+            ),
+          },
+          fakeCommands: false,
+        );
+
         expect(
-          File(
-            path.join(result.testDirectory, 'dart_puby_test', 'pubspec.lock'),
-          ).readAsStringSync(),
+          result.exitCode,
+          ExitCode.success.code,
+          reason: '${result.stdout}\n${result.stderr}',
+        );
+        expectLine(result.stdout, ['dart pub get --offline'], matches: false);
+
+        final rootDir = result.testDirectory;
+        final memberDir = path.join(rootDir, 'dart_puby_test');
+
+        expect(
+          File(path.join(rootDir, 'pubspec.lock')).readAsStringSync(),
           contains('meta:'),
+        );
+        expect(
+          File(path.join(rootDir, '.dart_tool', 'package_config.json'))
+              .existsSync(),
+          isTrue,
+        );
+        expect(
+          File(path.join(memberDir, '.dart_tool', 'pub', 'workspace_ref.json'))
+              .existsSync(),
+          isTrue,
+        );
+        expect(
+            File(path.join(memberDir, 'pubspec.lock')).existsSync(), isFalse);
+        expect(
+          File(path.join(memberDir, '.dart_tool', 'package_config.json'))
+              .existsSync(),
+          isFalse,
         );
       },
       timeout: const Timeout(Duration(seconds: 60)),

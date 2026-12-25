@@ -1,3 +1,13 @@
+## 1.40.0
+
+- Optimizes project discovery with a single pruned directory walk and cached lockfile parsing
+- Runs multi-project commands in parallel by default with per-project output buffering
+- Implements native fast `puby clean`
+- Links Dart packages, pure Flutter libraries, and Flutter plugins in-process during `puby link`, pipelining downloads and direct `flutter_tools` snapshot offline runs
+- Reads FVM versions and SDK executables directly from disk when available
+- Makes startup update and FVM checks non-blocking
+- Bumps `dart_pub` to `0.0.11`
+
 ## 1.39.2
 
 - Bumps `dart_pub` to `0.0.10`
