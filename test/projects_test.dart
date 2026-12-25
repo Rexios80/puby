@@ -65,12 +65,12 @@ void main() {
       final projects = findProjects(directory: Directory(workingDirectory));
       final byName = {for (final proj in projects) p.basename(proj.path): proj};
 
-      expect(byName['fvm_app']!.fvm, isTrue);
-      expect(byName['fvm_app']!.fvmRoot, p.join(workingDirectory, 'fvm_app'));
-      expect(byName['nested']!.fvm, isTrue);
-      expect(byName['nested']!.fvmRoot, p.join(workingDirectory, 'fvm_app'));
-      expect(byName['fvm_app_sibling']!.fvm, isFalse);
-      expect(byName['fvm_app_sibling']!.fvmRoot, isNull);
+      expect(byName['fvm_app']?.fvm, isTrue);
+      expect(byName['fvm_app']?.fvmRoot, p.join(workingDirectory, 'fvm_app'));
+      expect(byName['nested']?.fvm, isTrue);
+      expect(byName['nested']?.fvmRoot, p.join(workingDirectory, 'fvm_app'));
+      expect(byName['fvm_app_sibling']?.fvm, isFalse);
+      expect(byName['fvm_app_sibling']?.fvmRoot, isNull);
     });
 
     test('skips invalid pubspecs without crashing', () {
@@ -271,7 +271,7 @@ sdks:
         };
 
         expect(
-          byName['with_sdk']!.resolveFvmExecutable(),
+          byName['with_sdk']?.resolveFvmExecutable(),
           p.join(
             workingDirectory,
             'with_sdk',
@@ -281,7 +281,7 @@ sdks:
             binaryName,
           ),
         );
-        expect(byName['without_sdk']!.resolveFvmExecutable(), isNull);
+        expect(byName['without_sdk']?.resolveFvmExecutable(), isNull);
       });
     });
   });

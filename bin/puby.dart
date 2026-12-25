@@ -44,10 +44,11 @@ void main(List<String> arguments) async {
 
   Version? newVersion;
   unawaited(
-    PubUpdateChecker.check().then(
-      (version) => newVersion = version,
-      onError: (_) {},
-    ),
+    () async {
+      try {
+        newVersion = await PubUpdateChecker.check();
+      } catch (_) {}
+    }(),
   );
 
   print('Finding projects...');

@@ -123,24 +123,26 @@ const _cleanFiles = [
   '.flutter-plugins',
 ];
 
+Future<void> _deleteIgnoreError(FileSystemEntity entity) async {
+  try {
+    await entity.delete(recursive: true);
+  } catch (_) {}
+}
+
 Future<void> _cleanProjectFast(String projectPath) async {
   final deletions = <Future<void>>[];
 
   for (final rel in _cleanDirectories) {
     final dir = Directory(p.join(projectPath, rel));
     if (dir.existsSync()) {
-      deletions.add(
-        dir.delete(recursive: true).then((_) {}, onError: (_) {}),
-      );
+      deletions.add(_deleteIgnoreError(dir));
     }
   }
 
   for (final rel in _cleanFiles) {
     final file = File(p.join(projectPath, rel));
     if (file.existsSync()) {
-      deletions.add(
-        file.delete().then((_) {}, onError: (_) {}),
-      );
+      deletions.add(_deleteIgnoreError(file));
     }
   }
 

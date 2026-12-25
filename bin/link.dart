@@ -201,7 +201,10 @@ Future<int> linkDependencies({
           final packageFutures = <Future<PackageId?>>[
             for (final package in result.packages)
               if (package.description.description.source is CachedSource)
-                ensureDownloaded(package).then((r) => r?.packageId)
+                () async {
+                  final download = await ensureDownloaded(package);
+                  return download?.packageId;
+                }()
               else
                 Future.value(package),
           ];
@@ -211,7 +214,8 @@ Future<int> linkDependencies({
 
           if (canWriteInProcess) {
             postDownloadTasks.add(
-              Future.wait(packageFutures).then((ids) async {
+              () async {
+                final ids = await Future.wait(packageFutures);
                 if (ids.any((id) => id == null)) return;
                 try {
                   await _writeInProcessResolution(
@@ -226,7 +230,7 @@ Future<int> linkDependencies({
                 } catch (_) {
                   // Fall back to `pub get --offline` for this project.
                 }
-              }),
+              }(),
             );
           }
         } catch (e) {

@@ -399,11 +399,12 @@ extension ProjectExtension on Project {
   static final _fvmExecutableCache = <String, String?>{};
 
   String? resolveFvmExecutable() {
-    if (!fvm || fvmRoot == null) return null;
-    final key = '$fvmRoot\x00${engine.name}';
+    final root = fvmRoot;
+    if (!fvm || root == null) return null;
+    final key = '$root\x00${engine.name}';
     return _fvmExecutableCache.putIfAbsent(key, () {
       final binary = Platform.isWindows ? '${engine.name}.bat' : engine.name;
-      final candidate = p.join(fvmRoot!, '.fvm', 'flutter_sdk', 'bin', binary);
+      final candidate = p.join(root, '.fvm', 'flutter_sdk', 'bin', binary);
       return File(candidate).existsSync() ? candidate : null;
     });
   }
@@ -411,10 +412,11 @@ extension ProjectExtension on Project {
   Future<Version?> getFlutterVersionOverride(Command command) {
     if (!fvm || command.noFvm) return Future.value(null);
 
-    final cacheKey = fvmRoot ?? path;
+    final root = fvmRoot;
+    final cacheKey = root ?? path;
     return _flutterVersionCache.putIfAbsent(cacheKey, () async {
-      if (fvmRoot != null) {
-        final diskVersion = _readFvmFlutterVersionFromDisk(fvmRoot!);
+      if (root != null) {
+        final diskVersion = _readFvmFlutterVersionFromDisk(root);
         if (diskVersion != null) return diskVersion;
       }
 
