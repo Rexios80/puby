@@ -1,3 +1,5 @@
+import 'dart:io';
+
 import 'package:io/io.dart';
 import 'package:path/path.dart' as path;
 import 'package:test/test.dart';
@@ -5,6 +7,54 @@ import 'package:test/test.dart';
 import 'test_utils.dart';
 
 void main() {
+  group('CLI basics', () {
+    test('prints help with no arguments, -h, and --help', () async {
+      for (final args in const [
+        <String>[],
+        ['-h'],
+        ['--help']
+      ]) {
+        final result = await testCommand(args, entities: const {});
+        expect(result.exitCode, ExitCode.success.code);
+        expectLine(result.stdout, ['Commands:']);
+        expectLine(result.stdout, ['puby link']);
+      }
+    });
+
+    test('exits with usage error when no projects exist', () async {
+      final result = await testCommand(['get'], entities: const {});
+      expect(result.exitCode, ExitCode.usage.code);
+      expectLine(result.stdout, ['No projects found in the current directory']);
+    });
+
+    test('puby reset cleans artifacts and runs pub get', () async {
+      final result = await testCommand(
+        ['reset'],
+        entities: {
+          'app': {
+            'pubspec.yaml': pubspec('app'),
+            'build/stale.txt': 'stale',
+            '.dart_tool/stale.txt': 'stale',
+          },
+        },
+      );
+
+      expect(result.exitCode, ExitCode.success.code);
+      expectLine(result.stdout, ['app', 'flutter clean']);
+      expectLine(result.stdout, ['app', 'dart pub get']);
+      expect(
+        Directory(path.join(result.testDirectory, 'app', 'build')).existsSync(),
+        isFalse,
+      );
+      expect(
+        File(
+          path.join(result.testDirectory, 'app', '.dart_tool', 'stale.txt'),
+        ).existsSync(),
+        isFalse,
+      );
+    });
+  });
+
   group('[engine] pub get', () {
     test('runs in all projects', () async {
       final result = await testCommand(['get']);
@@ -21,7 +71,7 @@ void main() {
       );
     });
 
-    test('handles invlaid pubspec', () async {
+    test('handles invalid pubspec', () async {
       final result = await testCommand(
         ['get'],
         entities: {

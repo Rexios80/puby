@@ -20,15 +20,21 @@ class PubyProcessResult {
   );
 }
 
+final _ansiEscapeRegex = RegExp(r'\x1B\[[0-9;]*[a-zA-Z]');
+
+String stripAnsi(String input) => input.replaceAll(_ansiEscapeRegex, '');
+
 Future<PubyProcessResult> testCommand(
   List<String> arguments, {
   Map<String, Object>? entities,
+  String? existingDirectory,
   bool link = false,
   bool debug = false,
   String workingPath = '',
   bool fakeCommands = true,
 }) async {
-  final testDirectory = createTestResources(entities ?? defaultProjects());
+  final testDirectory =
+      existingDirectory ?? createTestResources(entities ?? defaultProjects());
   final workingDirectory = path.join(testDirectory, workingPath);
   final puby = _ensurePubyKernel();
   final environment = _testEnvironment(fakeCommands: fakeCommands);
@@ -49,22 +55,37 @@ Future<PubyProcessResult> testCommand(
     }
   }
 
-  final process = await Process.start(
+  if (debug) {
+    final process = await Process.start(
+      Platform.resolvedExecutable,
+      [puby, ...arguments],
+      workingDirectory: workingDirectory,
+      environment: environment,
+    );
+    final processStdout = _capture(process.stdout, debug: true);
+    final processStderr = _capture(process.stderr, debug: true);
+    final exitCode = await process.exitCode;
+    return PubyProcessResult(
+      testDirectory,
+      exitCode,
+      await processStdout,
+      await processStderr,
+    );
+  }
+
+  final result = await Process.run(
     Platform.resolvedExecutable,
     [puby, ...arguments],
     workingDirectory: workingDirectory,
     environment: environment,
+    stdoutEncoding: utf8,
+    stderrEncoding: utf8,
   );
-
-  final processStdout = _capture(process.stdout, debug: debug);
-  final processStderr = _capture(process.stderr, debug: debug);
-
-  final exitCode = await process.exitCode;
   return PubyProcessResult(
     testDirectory,
-    exitCode,
-    await processStdout,
-    await processStderr,
+    result.exitCode,
+    result.stdout as String,
+    result.stderr as String,
   );
 }
 
@@ -195,13 +216,17 @@ Map<String, String> _testEnvironment({required bool fakeCommands}) {
 }
 
 void expectLine(String stdout, List<String> matchers, {bool matches = true}) {
-  final lines = stdout.split('\n');
+  final cleaned = stripAnsi(stdout);
+  final lines = cleaned.split('\n');
+  final matched = lines.any(
+    (line) => matchers.every(line.contains),
+  );
   expect(
-    lines.any(
-      (line) =>
-          matchers.fold(true, (prev, next) => prev && line.contains(next)),
-    ),
+    matched,
     matches,
+    reason: matches
+        ? 'Expected a line containing all of $matchers.\nActual output:\n$cleaned'
+        : 'Expected NO line containing all of $matchers.\nActual output:\n$cleaned',
   );
 }
 
