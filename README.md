@@ -53,20 +53,31 @@ This command no longer requires existing `pubspec.lock` files to function and in
 
 The `puby link` command can run _many times faster_ than `puby get`, so it is very useful for large mono-repos.
 
-Benchmarks in the [flutter/packages](https://github.com/flutter/packages) repo:
+## Benchmarks
 
-| Command           | Duration |
-| ----------------- | -------- |
-| `puby get`        | 9:01.97  |
-| `melos bootstrap` | 47.810   |
-| `puby link`       | 25.881   |
+Benchmarks in the [flutter/packages](https://github.com/flutter/packages) repo (231 packages):
+
+### Getting dependencies
+
+| Command     | Duration |
+| ----------- | -------- |
+| `puby get`  | 30.831s  |
+| `puby link` | 12.750s  |
+
+### Cleaning
+
+| Command                   | Duration |
+| ------------------------- | -------- |
+| `puby exec flutter clean` | 13.755s  |
+| `puby clean`              | 0.622s   |
 
 Benchmark setup:
 
 - M3 MacBook Pro
 - Gigabit internet connection
-- Run `puby clean && dart pub cache clean` before each run
-- `melos bootstrap` is run with a [custom branch of flutter/packages](https://github.com/Rexios80/packages_flutter/tree/puby_benchmarking) with the required setup
+- Median of 3 runs
+- Run `puby clean && dart pub cache clean` before each dependency benchmark run
+- Run `puby link` before each clean benchmark run
 
 ## Notes on `puby gen` and `puby run`
 
