@@ -1,3 +1,7 @@
+## 1.40.1
+
+- Updates README benchmarks
+
 ## 1.40.0
 
 - Optimizes project discovery with a single pruned directory walk and cached lockfile parsing
